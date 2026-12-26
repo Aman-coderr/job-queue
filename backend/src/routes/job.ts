@@ -1,14 +1,41 @@
 import express from "express";
 import multer from "multer";
-import { createJob, cancelJob, EnqueueFailedError } from "../services/jobService";
-import { getJobById, listJobs } from "../services/jobService";
+import { z } from "zod";
+import { createJob, cancelJob, ImageUploadNotFoundError, PendingJobLimitError } from "../services/jobService";
+import { getJobById, listJobs, getJobMetrics } from "../services/jobService";
 import { jobSchema, idempotencyKeySchema } from "../validators/jobValidator";
+import { emailRateLimiter, jobRateLimiter, uploadRateLimiter } from "../middleware/rateLimitMiddleware";
 import { authMiddleware } from "../middleware/authMiddleware";
 import { upload } from "../config/upload";
-import { pauseQueue, resumeQueue, isQueuePaused } from "shared";
+import { isQueuePaused, prisma, setQueuePaused } from "shared";
 const router = express.Router();
+const parseUserIds = (value?: string) => new Set((value ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+const queueAdminIds = parseUserIds(process.env.QUEUE_ADMIN_USER_IDS);
+const emailUserIds = parseUserIds(process.env.EMAIL_JOB_USER_IDS);
+const listQuery = z.object({
+  status: z.enum(["WAITING", "PROCESSING", "COMPLETED", "FAILED", "RETRYING", "DEAD_LETTER", "CANCELLED"]).optional(),
+  type: z.enum(["EMAIL", "IMAGE_RESIZE", "DUMMY"]).optional(),
+  search: z.string().trim().max(100).optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
 
-router.post("/create", authMiddleware, async (req, res) => {
+function requireEmailAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (req.body?.type !== "EMAIL") return next();
+  if (!emailUserIds.has(req.id!)) {
+    return res.status(403).json({ message: "This account is not enabled to submit email jobs" });
+  }
+  return emailRateLimiter(req, res, next);
+}
+
+function requireQueueAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (!req.id || !queueAdminIds.has(req.id)) {
+    return res.status(403).json({ message: "Queue administrator access required" });
+  }
+  next();
+}
+
+router.post("/create", authMiddleware, jobRateLimiter, requireEmailAccess, async (req, res) => {
   const parsedData = jobSchema.safeParse(req.body);
   if (!parsedData.success) {
     const errors = parsedData.error.issues.map((issue) => issue.message);
@@ -24,19 +51,36 @@ router.post("/create", authMiddleware, async (req, res) => {
     idempotencyKey = parsedKey.data;
   }
   try {
-    const { type, priority, payload } = parsedData.data;
-    const { jobId, duplicate } = await createJob(req.id!, type, priority, payload, idempotencyKey);
+    const { jobId, duplicate } = await createJob(req.id!, parsedData.data, idempotencyKey);
     res.status(duplicate ? 200 : 201).json({
       message: "Job Created", jobId, duplicate
     });
   }
   catch (e) {
-    if (e instanceof EnqueueFailedError) {
-      return res.status(503).json({ message: "Job could not be queued, please retry" });
+    if (e instanceof ImageUploadNotFoundError) {
+      return res.status(404).json({ message: e.message });
+    }
+    if (e instanceof PendingJobLimitError) {
+      return res.status(429).json({ message: e.message });
     }
     console.error("Job creation error:", e);
     res.status(500).json({ message: "Something went wrong" });
   }
+});
+
+router.get("/workers", authMiddleware, async (_req, res) => {
+  const workers = await prisma.worker.findMany({
+    where: { lastHeartbeat: { gte: new Date(Date.now() - 5 * 60_000) } },
+    orderBy: { lastHeartbeat: "desc" },
+  });
+  const now = Date.now();
+  res.json(workers.map((worker) => ({
+    ...worker, ageSeconds: Math.max(0, Math.round((now - worker.lastHeartbeat.getTime()) / 1000)),
+  })));
+});
+
+router.get("/metrics", authMiddleware, async (req, res) => {
+  res.json({ ...await getJobMetrics(req.id!), isPaused: await isQueuePaused() });
 });
 
 router.get("/:id", authMiddleware, async (req, res) => {
@@ -70,11 +114,11 @@ router.get("/:id/result", authMiddleware, async (req, res) => {
 
 router.get("/", authMiddleware, async (req, res) => {
   try {
-    const { status, type } = req.query;
-    const filters: { status?: string; type?: string } = {};
-    if (typeof status === "string") filters.status = status;
-    if (typeof type === "string") filters.type = type;
-    const jobs = await listJobs(req.id!, filters);
+    const parsed = listQuery.safeParse(req.query);
+    if (!parsed.success) return res.status(400).json({ message: "Invalid job list filters" });
+    const { page, limit, ...filters } = parsed.data;
+    const { jobs, hasMore } = await listJobs(req.id!, filters, page, limit);
+    res.setHeader("X-Has-More", String(hasMore));
     res.json(jobs);
   } catch (e) {
     console.error("List jobs error:", e);
@@ -82,29 +126,33 @@ router.get("/", authMiddleware, async (req, res) => {
   }
 });
 
-router.post("/upload", authMiddleware, (req, res, next) => {
+router.post("/upload", authMiddleware, uploadRateLimiter, (req, res, next) => {
+  if (!upload) return res.status(503).json({ message: "Image storage is not configured" });
   upload.single("file")(req, res, (err) => {
     if (err) {
-      if (err instanceof multer.MulterError) {
+      if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
         return res.status(413).json({ message: "File too large (max 5MB)" });
       }
       return res.status(400).json({ message: err.message });
     }
     next();
   });
-}, (req, res) => {
+}, async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ message: "No file uploaded" });
   }
-  const publicUrl = process.env.R2_PUBLIC_URL;
-  if (!publicUrl) {
-    return res.status(500).json({ message: "Server Configuration Error" });
-  }
   const file = req.file as Express.MulterS3.File;
-  res.json({
-    fileUrl: `${publicUrl}/${file.key}`,
-  });
-})
+  try {
+    const { id } = await prisma.imageUpload.create({
+      data: { userId: req.id!, objectKey: file.key },
+      select: { id: true },
+    });
+    res.status(201).json({ uploadId: id });
+  } catch (error) {
+    console.error("Could not record image upload:", error);
+    res.status(500).json({ message: "Could not save image upload" });
+  }
+});
 
 router.post("/:id/cancel", authMiddleware, async (req, res) => {
   try {
@@ -124,20 +172,19 @@ router.post("/:id/cancel", authMiddleware, async (req, res) => {
     res.status(500).json({ message: "Something went wrong" });
   }
 });
-router.post("/queue/pause", authMiddleware, async (req, res) => {
-  await pauseQueue();
+router.post("/queue/pause", authMiddleware, requireQueueAdmin, async (_req, res) => {
+  await setQueuePaused(true);
   res.json({ message: "Queue paused" });
 });
 
-router.post("/queue/resume", authMiddleware, async (req, res) => {
-  await resumeQueue();
+router.post("/queue/resume", authMiddleware, requireQueueAdmin, async (_req, res) => {
+  await setQueuePaused(false);
   res.json({ message: "Queue resumed" });
 });
 
 router.get("/queue/status", authMiddleware, async (req, res) => {
   const paused = await isQueuePaused();
-  res.json({ paused });
+  res.json({ paused, canManage: queueAdminIds.has(req.id!), canSubmitEmail: emailUserIds.has(req.id!) });
 });
 
 export default router;
-

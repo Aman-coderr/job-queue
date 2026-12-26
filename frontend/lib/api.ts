@@ -5,10 +5,10 @@ const STORAGE_KEYS = {
   API_URL: 'queuecraft_api_url',
 };
 
-const DEFAULT_API_URL =
-  (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_API_URL) ||
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_URL) ||
-  'http://localhost:3000';
+const DEFAULT_API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, '') ??
+  (process.env.NODE_ENV === 'development' ? 'http://localhost:3000' : '');
+
+export const AUTH_CHANGED = 'queuecraft:auth-changed';
 
 export function getApiUrl(): string {
   try {
@@ -21,7 +21,7 @@ export function getApiUrl(): string {
 }
 
 export function setApiUrl(url: string): void {
-  localStorage.setItem(STORAGE_KEYS.API_URL, url);
+  localStorage.setItem(STORAGE_KEYS.API_URL, url.trim().replace(/\/+$/, ''));
 }
 
 export function getAuthToken(): string | null {
@@ -34,12 +34,14 @@ export function getAuthToken(): string | null {
 
 export function setAuthToken(token: string | null, email?: string): void {
   if (token) {
-    localStorage.setItem(STORAGE_KEYS.TOKEN, token);
     if (email) localStorage.setItem('queuecraft_user_email', email);
+    else if (getAuthToken() !== token) localStorage.removeItem('queuecraft_user_email');
+    localStorage.setItem(STORAGE_KEYS.TOKEN, token);
   } else {
     localStorage.removeItem(STORAGE_KEYS.TOKEN);
     localStorage.removeItem('queuecraft_user_email');
   }
+  window.dispatchEvent(new Event(AUTH_CHANGED));
 }
 
 export function getUserEmail(): string | null {
@@ -74,6 +76,15 @@ function getHeaders(extraHeaders: Record<string, string> = {}): Record<string, s
   return headers;
 }
 
+async function authenticatedFetch(path: string, init?: RequestInit) {
+  const token = getAuthToken();
+  const response = await fetch(`${getApiUrl()}${path}`, { ...init, signal: init?.signal ?? AbortSignal.timeout(30_000) });
+  if (response.status === 401 && token && getAuthToken() === token) {
+    setAuthToken(null);
+  }
+  return response;
+}
+
 // Step 3: Auth API
 export async function registerUser(email: string, password: string): Promise<{ message: string; userId?: string }> {
   const baseUrl = getApiUrl();
@@ -89,7 +100,7 @@ export async function registerUser(email: string, password: string): Promise<{ m
   return data;
 }
 
-export async function loginUser(email: string, password: string): Promise<{ token: string; user?: any }> {
+export async function loginUser(email: string, password: string): Promise<{ token: string }> {
   const baseUrl = getApiUrl();
   const res = await fetch(`${baseUrl}/auth/signin`, {
     method: 'POST',
@@ -107,16 +118,15 @@ export async function loginUser(email: string, password: string): Promise<{ toke
 export async function createJob(
   type: JobType,
   priority: Priority,
-  payload: Record<string, any>,
+  payload: Record<string, unknown>,
   idempotencyKey?: string
 ): Promise<{ message: string; jobId: string; duplicate?: boolean }> {
-  const baseUrl = getApiUrl();
   const headers: Record<string, string> = getHeaders();
   if (idempotencyKey) {
     headers['Idempotency-Key'] = idempotencyKey;
   }
 
-  const res = await fetch(`${baseUrl}/jobs/create`, {
+  const res = await authenticatedFetch(`/jobs/create`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ type, priority, payload }),
@@ -130,7 +140,6 @@ export async function createJob(
 }
 
 export async function uploadJobFile(file: File): Promise<string> {
-  const baseUrl = getApiUrl();
   const formData = new FormData();
   formData.append('file', file);
 
@@ -138,7 +147,7 @@ export async function uploadJobFile(file: File): Promise<string> {
   const headers: Record<string, string> = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const res = await fetch(`${baseUrl}/jobs/upload`, {
+  const res = await authenticatedFetch(`/jobs/upload`, {
     method: 'POST',
     headers,
     body: formData,
@@ -150,17 +159,17 @@ export async function uploadJobFile(file: File): Promise<string> {
   }
 
   const data = await res.json();
-  return data.fileUrl;
+  return data.uploadId;
 }
 
-export async function fetchJobs(filters?: { status?: string; type?: string }): Promise<Job[]> {
-  const baseUrl = getApiUrl();
-  const params = new URLSearchParams();
+export async function fetchJobs(filters: { status: string; type: string; search: string; page: number }) {
+  const params = new URLSearchParams({ page: String(filters.page) });
+  if (filters.search.trim()) params.set('search', filters.search.trim());
   if (filters?.status && filters.status !== 'ALL') params.append('status', filters.status);
   if (filters?.type && filters.type !== 'ALL') params.append('type', filters.type);
 
   const query = params.toString() ? `?${params.toString()}` : '';
-  const res = await fetch(`${baseUrl}/jobs${query}`, {
+  const res = await authenticatedFetch(`/jobs${query}`, {
     method: 'GET',
     headers: getHeaders(),
   });
@@ -169,12 +178,11 @@ export async function fetchJobs(filters?: { status?: string; type?: string }): P
     const error = await res.json().catch(() => ({}));
     throw new Error(error.message || `Failed to fetch jobs (${res.status})`);
   }
-  return res.json();
+  return { jobs: await res.json() as Job[], hasMore: res.headers.get('X-Has-More') === 'true' };
 }
 
 export async function fetchJobById(id: string): Promise<Job> {
-  const baseUrl = getApiUrl();
-  const res = await fetch(`${baseUrl}/jobs/${id}`, {
+  const res = await authenticatedFetch(`/jobs/${id}`, {
     method: 'GET',
     headers: getHeaders(),
   });
@@ -185,8 +193,7 @@ export async function fetchJobById(id: string): Promise<Job> {
 }
 
 export async function cancelJob(id: string): Promise<{ message: string; jobId: string }> {
-  const baseUrl = getApiUrl();
-  const res = await fetch(`${baseUrl}/jobs/${id}/cancel`, {
+  const res = await authenticatedFetch(`/jobs/${id}/cancel`, {
     method: 'POST',
     headers: getHeaders(),
   });
@@ -198,9 +205,8 @@ export async function cancelJob(id: string): Promise<{ message: string; jobId: s
 }
 
 // Queue Controls
-export async function fetchQueueStatus(): Promise<{ paused: boolean }> {
-  const baseUrl = getApiUrl();
-  const res = await fetch(`${baseUrl}/jobs/queue/status`, {
+export async function fetchQueueStatus(): Promise<{ paused: boolean; canManage: boolean; canSubmitEmail: boolean }> {
+  const res = await authenticatedFetch(`/jobs/queue/status`, {
     method: 'GET',
     headers: getHeaders(),
   });
@@ -211,9 +217,8 @@ export async function fetchQueueStatus(): Promise<{ paused: boolean }> {
 }
 
 export async function setQueuePause(paused: boolean): Promise<void> {
-  const baseUrl = getApiUrl();
   const endpoint = paused ? '/jobs/queue/pause' : '/jobs/queue/resume';
-  const res = await fetch(`${baseUrl}${endpoint}`, {
+  const res = await authenticatedFetch(endpoint, {
     method: 'POST',
     headers: getHeaders(),
   });
@@ -223,31 +228,14 @@ export async function setQueuePause(paused: boolean): Promise<void> {
   }
 }
 
-// Step 10 & 11: Metrics & Workers
-export async function fetchMetrics(): Promise<QueueMetrics | null> {
-  const baseUrl = getApiUrl();
-  try {
-    const res = await fetch(`${baseUrl}/jobs/metrics`, {
-      method: 'GET',
-      headers: getHeaders(),
-    });
-    if (res.ok) return await res.json();
-  } catch {
-    // Handled by client
-  }
-  return null;
+export async function fetchMetrics(): Promise<QueueMetrics> {
+  const res = await authenticatedFetch('/jobs/metrics', { headers: getHeaders() });
+  if (!res.ok) throw new Error(`Failed to fetch metrics (${res.status})`);
+  return res.json();
 }
 
 export async function fetchWorkers(): Promise<WorkerInfo[]> {
-  const baseUrl = getApiUrl();
-  try {
-    const res = await fetch(`${baseUrl}/jobs/workers`, {
-      method: 'GET',
-      headers: getHeaders(),
-    });
-    if (res.ok) return await res.json();
-  } catch {
-    // Handled by client
-  }
-  return [];
+  const res = await authenticatedFetch('/jobs/workers', { headers: getHeaders() });
+  if (!res.ok) throw new Error(`Failed to fetch workers (${res.status})`);
+  return res.json();
 }

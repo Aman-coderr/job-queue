@@ -13,6 +13,7 @@ model User {
   passwordHash String
   createdAt    DateTime @default(now())
   jobs         Job[]
+  uploads      ImageUpload[]
 }
 
 enum JobStatus {
@@ -42,6 +43,9 @@ model Job {
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
   scheduledAt    DateTime?
+  firstClaimedAt DateTime?
+  claimToken     String?
+  leaseExpiresAt DateTime?
   completedAt    DateTime?
   userId         String
   user           User       @relation(fields: [userId], references: [id])
@@ -51,6 +55,19 @@ model Job {
   logs           JobLog[]
 
   @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt, id])
+}
+
+model QueueState {
+  id     Int     @id
+  paused Boolean @default(false)
+}
+
+model ImageUpload {
+  id        String @id @default(uuid())
+  objectKey String @unique
+  userId    String
+  user      User   @relation(fields: [userId], references: [id])
 }
 
 model JobLog {
@@ -62,6 +79,9 @@ model JobLog {
   duration  Int?
   error     String?
   createdAt DateTime @default(now())
+
+  @@index([jobId, createdAt])
+  @@index([createdAt])
 }
 
 model Worker {

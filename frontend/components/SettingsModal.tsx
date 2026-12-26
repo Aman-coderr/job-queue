@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
-import { X, Server, Key, LogIn, UserPlus, Check, Sparkles } from 'lucide-react';
+import { X, Server, Sparkles } from 'lucide-react';
 import {
   getApiUrl,
   setApiUrl,

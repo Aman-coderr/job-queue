@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Search,
-  Filter,
   RefreshCw,
   XCircle,
   ExternalLink,
@@ -13,13 +12,15 @@ import {
   Mail,
   Image as ImageIcon,
   Sliders,
-  AlertCircle,
 } from 'lucide-react';
 import { Job, JobStatus, JobType } from '@/types';
 
 interface JobListProps {
   jobs: Job[];
   loading: boolean;
+  filters: { status: string; type: string; search: string; page: number };
+  hasMore: boolean;
+  onFiltersChange: (filters: JobListProps['filters']) => void;
   onRefresh: () => void;
   onSelectJob: (job: Job) => void;
   onCancelJob: (jobId: string) => void;
@@ -31,6 +32,7 @@ const STATUS_FILTERS: Array<{ label: string; value: JobStatus | 'ALL' }> = [
   { label: 'Processing', value: 'PROCESSING' },
   { label: 'Completed', value: 'COMPLETED' },
   { label: 'Retrying', value: 'RETRYING' },
+  { label: 'Failed', value: 'FAILED' },
   { label: 'Dead Letter', value: 'DEAD_LETTER' },
   { label: 'Cancelled', value: 'CANCELLED' },
 ];
@@ -38,29 +40,13 @@ const STATUS_FILTERS: Array<{ label: string; value: JobStatus | 'ALL' }> = [
 export const JobList: React.FC<JobListProps> = ({
   jobs,
   loading,
+  filters,
+  hasMore,
+  onFiltersChange,
   onRefresh,
   onSelectJob,
   onCancelJob,
 }) => {
-  const [selectedStatus, setSelectedStatus] = useState<JobStatus | 'ALL'>('ALL');
-  const [selectedType, setSelectedType] = useState<JobType | 'ALL'>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const filteredJobs = jobs.filter((job) => {
-    const jobStatusNorm = (job.status || '').replace(/\s+/g, '_').toUpperCase();
-    if (selectedStatus !== 'ALL' && jobStatusNorm !== selectedStatus) return false;
-    if (selectedType !== 'ALL' && job.type !== selectedType) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchId = job.id.toLowerCase().includes(q);
-      const matchType = job.type.toLowerCase().includes(q);
-      const matchPayload = JSON.stringify(job.payload).toLowerCase().includes(q);
-      const matchKey = (job.idempotencyKey || '').toLowerCase().includes(q);
-      if (!matchId && !matchType && !matchPayload && !matchKey) return false;
-    }
-    return true;
-  });
-
   const getStatusBadge = (status: JobStatus) => {
     switch (status) {
       case 'WAITING':
@@ -133,17 +119,19 @@ export const JobList: React.FC<JobListProps> = ({
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
           <input
             type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by job ID, type, payload, or key..."
+            value={filters.search}
+            onChange={(e) => onFiltersChange({ ...filters, search: e.target.value, page: 1 })}
+            placeholder="Search jobs…"
+            aria-label="Search jobs"
+            maxLength={100}
             className="w-full rounded-lg border border-zinc-800 bg-zinc-900 pl-9 pr-4 py-2 text-xs text-zinc-200 placeholder-zinc-500 focus:border-indigo-500 focus:outline-none"
           />
         </div>
 
         <div className="flex items-center gap-2">
           <select
-            value={selectedType}
-            onChange={(e) => setSelectedType(e.target.value as JobType | 'ALL')}
+            value={filters.type}
+            onChange={(e) => onFiltersChange({ ...filters, type: e.target.value, page: 1 })}
             className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
           >
             <option value="ALL">All Types</option>
@@ -165,31 +153,24 @@ export const JobList: React.FC<JobListProps> = ({
 
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
         {STATUS_FILTERS.map((tab) => {
-          const count =
-            tab.value === 'ALL'
-              ? jobs.length
-              : jobs.filter((j) => j.status === tab.value).length;
           return (
             <button
               key={tab.value}
-              onClick={() => setSelectedStatus(tab.value)}
+              onClick={() => onFiltersChange({ ...filters, status: tab.value, page: 1 })}
               className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                selectedStatus === tab.value
+                filters.status === tab.value
                   ? 'bg-zinc-800 text-zinc-100 ring-1 ring-zinc-700'
                   : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-300'
               }`}
             >
               <span>{tab.label}</span>
-              <span className="rounded bg-zinc-950/80 px-1.5 py-0.2 text-[10px] font-mono text-zinc-400">
-                {count}
-              </span>
             </button>
           );
         })}
       </div>
 
       <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 overflow-hidden shadow-sm">
-        {filteredJobs.length === 0 ? (
+        {jobs.length === 0 ? (
           <div className="py-16 text-center">
             <Clock className="mx-auto h-8 w-8 text-zinc-600 mb-2" />
             <p className="text-sm font-medium text-zinc-400">No jobs found in queue</p>
@@ -210,7 +191,7 @@ export const JobList: React.FC<JobListProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
-                {filteredJobs.map((job) => (
+                {jobs.map((job) => (
                   <tr
                     key={job.id}
                     onClick={() => onSelectJob(job)}
@@ -299,6 +280,15 @@ export const JobList: React.FC<JobListProps> = ({
           </div>
         )}
       </div>
+      {(filters.page > 1 || hasMore) && (
+        <nav aria-label="Job pages" className="flex items-center justify-end gap-3 text-xs text-zinc-400">
+          <button type="button" disabled={loading || filters.page === 1} className="disabled:opacity-40"
+            onClick={() => onFiltersChange({ ...filters, page: filters.page - 1 })}>Previous</button>
+          <span>Page {filters.page}</span>
+          <button type="button" disabled={loading || !hasMore} className="disabled:opacity-40"
+            onClick={() => onFiltersChange({ ...filters, page: filters.page + 1 })}>Next</button>
+        </nav>
+      )}
     </div>
   );
 };

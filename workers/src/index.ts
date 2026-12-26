@@ -1,258 +1,117 @@
-import * as dotenv from "dotenv";
-dotenv.config();
-import { enqueue, dequeue, isQueuePaused } from "shared";
-import { prisma } from "shared";
+import "dotenv/config";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  claimJob, finishJob, LEASE_DURATION_MS, prisma, publishJobUpdate, recoverExpiredJob, renewJobLease,
+} from "shared";
 import { emailSender } from "./executors/emailExecutor";
 import { dummyExecutor } from "./executors/dummyExecutor";
 import { imageResizeExecutor } from "./executors/imageResizeExecutor";
+import { PermanentJobError } from "./executors/permanentJobError";
 import { registerWorker, startHeartbeatLoop } from "./heartbeat";
-import { publishJobUpdate } from "shared";
 
-const workerId = process.env.WORKER_ID || "worker-unknown";
+const workerId = process.env.WORKER_ID || `worker-${randomUUID()}`;
+type ClaimedJob = NonNullable<Awaited<ReturnType<typeof claimJob>>>;
 
-export default async function worker() {
-  while (true) {
-    if (await isQueuePaused()) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      continue;
-    }
-    const jobId = await dequeue();
-    if (!jobId) continue;
-
-    const startTime = Date.now();
-    let resultUrl: string | undefined;
-    let hasIncremented = false;
-
-    let job: Awaited<ReturnType<typeof prisma.job.findFirst>> = null;
-    let jobLoaded = false;
-    let executorSucceeded = false;
-    try {
-      job = await prisma.job.findFirst({ where: { id: jobId } });
-      jobLoaded = true;
-
-      if (!job) {
-        console.log(`[${workerId}] Job ${jobId} not found, skipping`);
-        continue;
-      }
-
-      if (job.status !== "WAITING" && job.status !== "RETRYING") {
-        console.log(`[${workerId}] Job ${jobId} is ${job.status}, skipping`);
-        continue;
-      }
-
-      const claim = await prisma.job.updateMany({
-        where: { id: jobId, status: { in: ["WAITING", "RETRYING"] } },
-        data: { status: "PROCESSING" },
-      });
-      if (claim.count === 0) {
-        console.log(`[${workerId}] Lost claim on job ${jobId}, skipping`);
-        continue;
-      }
-
-      await prisma.worker.update({
-        where: { id: workerId },
-        data: { activeJobs: { increment: 1 }, status: "BUSY" },
-      });
-      hasIncremented = true;
-
-      await prisma.jobLog.create({
-        data: { jobId: job.id, workerId, event: "PROCESSING" },
-      });
-
-      await publishJobUpdate(jobId, job.userId, "PROCESSING").catch((e: unknown) =>
-        console.error(`[${workerId}] Failed to publish PROCESSING update for job ${jobId}:`, e)
-      );
-
-      console.log(`[${workerId}] Processing job ${jobId} (type: ${job.type})`);
-
-
-      const payload = job.payload as any;
-
-      if (job.type === "EMAIL") {
-        await emailSender(payload.to, payload.subject, payload.body);
-      } else if (job.type === "DUMMY") {
-        await dummyExecutor(payload.duration, payload.failRate);
-      } else if (job.type === "IMAGE_RESIZE") {
-        resultUrl = await imageResizeExecutor(payload.fileUrl, payload.width, payload.height);
-      } else {
-        throw new Error(`No executor implemented for job type: ${job.type}`);
-      }
-      executorSucceeded = true;
-
-      const duration = Date.now() - startTime;
-
-      await prisma.job.update({
-        where: { id: jobId },
-        data: {
-          status: "COMPLETED",
-          lastError: null,
-          completedAt: new Date(),
-          ...(resultUrl && { resultUrl }),
-        },
-      }).catch((e) => {
-        console.error(`[${workerId}] Failed to mark job ${jobId} COMPLETED:`, e);
-        throw e;
-      });
-
-      await publishJobUpdate(jobId, job.userId, "COMPLETED").catch((e: unknown) =>
-        console.error(`[${workerId}] Failed to publish COMPLETED update for job ${jobId}:`, e)
-      );
-
-
-      await prisma.jobLog.create({
-        data: {
-          jobId: job.id,
-          workerId,
-          event: "COMPLETED",
-          duration,
-        },
-      }).catch((e) => {
-        console.error(`[${workerId}] Failed to write COMPLETED log for ${jobId}:`, e);
-        throw e;
-      });
-
-      await prisma.worker.update({
-        where: { id: workerId },
-        data: {
-          activeJobs: { decrement: 1 },
-          status: "IDLE",
-        },
-      }).catch((e) => {
-        console.error(`[${workerId}] Failed to mark worker ${workerId} IDLE:`, e);
-        throw e;
-      });
-
-      console.log(`[${workerId}] Completed job ${jobId}`);
-
-    } catch (error: any) {
-      const duration = Date.now() - startTime;
-      console.error(`[${workerId}] Error processing job ${jobId}:`, error);
-      if (!jobLoaded) {
-        console.error(`[${workerId}] Lookup failed for job ${jobId}, re-enqueueing:`, error);
-        setTimeout(() => {
-          enqueue(jobId, "NORMAL").catch((e) => console.error("Re-enqueue failed:", e));
-        }, 1000);
-        continue;
-      }
-      if (!job) continue;
-
-      if (executorSucceeded) {
-        console.error(`[${workerId}] Job ${jobId} succeeded but bookkeeping failed:`, error);
-
-        await prisma.job.update({
-          where: { id: jobId },
-          data: {
-            status: "COMPLETED",
-            lastError: null,
-            completedAt: new Date(),
-            ...(resultUrl && { resultUrl }),
-          },
-        }).catch((e: unknown) => console.error(`[${workerId}] Could not mark ${jobId} COMPLETED:`, e));
-
-        await prisma.jobLog.create({
-          data: { jobId, workerId, event: "COMPLETED", duration },
-        }).catch((e: unknown) => console.error(`[${workerId}] Failed to write COMPLETED log for ${jobId}:`, e));
-
-        if (hasIncremented) {
-          await prisma.worker.update({
-            where: { id: workerId },
-            data: { activeJobs: { decrement: 1 }, status: "IDLE" },
-          }).catch((e: unknown) => console.error(`[${workerId}] Worker update failed:`, e));
-        }
-        continue;
-      }
-      await prisma.job.update({
-        where: {
-          id: jobId,
-        },
-        data: {
-          status: "FAILED",
-          lastError: error.message || String(error),
-        }
-      }).catch((updateErr: unknown) =>
-        console.error(`[${workerId}] Failed to mark job ${jobId} as FAILED:`, updateErr));
-
-      await publishJobUpdate(jobId, job.userId, "FAILED").catch((e: unknown) =>
-        console.error(`[${workerId}] Failed to publish FAILED update for job ${jobId}:`, e)
-      );
-
-      await prisma.jobLog.create({
-        data: { jobId, workerId, event: "FAILED", duration, error: error.message || String(error) },
-      }).catch((logErr: unknown) =>
-        console.error(`[${workerId}] Failed to write JobLog for ${jobId}:`, logErr)
-      );
-
-      const currentRetries = job.retries;
-      const canRetry = currentRetries < job.maxRetries;
-      if (canRetry) {
-        const nextRetryCount = currentRetries + 1;
-        const delay = Math.pow(2, nextRetryCount) * 1000;
-
-        await prisma.job.update({
-          where: { id: jobId },
-          data: { status: "RETRYING", retries: nextRetryCount },
-        }).catch((e: unknown) => console.error(`[${workerId}] Failed to mark ${jobId} RETRYING:`, e));
-
-        await publishJobUpdate(jobId, job.userId, "RETRYING").catch((e: unknown) =>
-          console.error(`[${workerId}] Failed to publish RETRYING update for job ${jobId}:`, e)
-        );
-
-        await prisma.jobLog.create({
-          data: { jobId, workerId, event: "RETRYING", duration, error: error.message },
-        }).catch((e: unknown) => console.error(`[${workerId}] Failed to write RETRYING log:`, e));
-
-        const retryPriority = job.priority === 1 ? "HIGH" : "NORMAL";
-        setTimeout(() => {
-          enqueue(jobId, retryPriority).catch((e) => console.error("Re-enqueue failed:", e));
-        }, delay);
-
-        if (hasIncremented) {
-          await prisma.worker.update({
-            where: { id: workerId },
-            data: { activeJobs: { decrement: 1 }, status: "IDLE" },
-          }).catch((wErr: unknown) => console.error(`[${workerId}] Failed to update worker on retry:`, wErr));
-        }
-
-      }
-      else {
-        await prisma.job.update({
-          where: { id: jobId },
-          data: {
-            status: "DEAD_LETTER",
-            lastError: error.message || String(error)
-          },
-        }).catch((updateErr: unknown) =>
-          console.error(`[${workerId}] Failed to mark job ${jobId} as DEAD_LETTER:`, updateErr));
-
-        await publishJobUpdate(jobId, job.userId, "DEAD LETTER").catch((e: unknown) =>
-          console.error(`[${workerId}] Failed to publish DEAD LETTER update for job ${jobId}:`, e)
-        );
-
-        await prisma.jobLog.create({
-          data: { jobId, workerId, event: "DEAD_LETTER", duration, error: error.message || String(error) },
-        }).catch((logErr: unknown) =>
-          console.error(`[${workerId}] Failed to write JobLog for ${jobId}:`, logErr)
-        );
-
-        if (hasIncremented) {
-          await prisma.worker.update({
-            where: { id: workerId },
-            data: { activeJobs: { decrement: 1 }, status: "IDLE" },
-          }).catch((wErr: unknown) =>
-            console.error(`[${workerId}] Failed to update worker after failure:`, wErr)
-          );
-        }
-      }
-    }
-  }
-}
-async function start() {
-  await registerWorker(workerId);
-  startHeartbeatLoop(workerId);
-  worker().catch((err) => {
-    console.error(`[${workerId}] Worker loop crashed:`, err);
-    process.exit(1);
+function notify(job: { id: string; userId: string; status: string }) {
+  void publishJobUpdate(job.id, job.userId, job.status).catch((error) => {
+    console.error(`[${workerId}] Could not publish status for ${job.id}:`, error);
   });
 }
 
-start();
+async function setWorkerBusy(busy: boolean) {
+  await prisma.worker.update({
+    where: { id: workerId },
+    data: { status: busy ? "BUSY" : "IDLE", activeJobs: busy ? 1 : 0 },
+  }).catch((error) => console.error(`[${workerId}] Could not update worker status:`, error));
+}
+
+async function execute(job: ClaimedJob, signal: AbortSignal): Promise<string | undefined> {
+  const payload = job.payload;
+  if (job.type === "IMAGE_RESIZE") {
+    return imageResizeExecutor(job.id, job.userId, payload, signal);
+  }
+  if (job.type === "EMAIL") {
+    const { to, subject, body } = payload as { to: string; subject: string; body: string };
+    await emailSender(job.id, job.firstClaimedAt, to, subject, body, signal);
+  } else {
+    const { duration, failRate } = payload as { duration: number; failRate: number };
+    await dummyExecutor(duration, failRate, signal);
+  }
+}
+
+async function processJob(job: ClaimedJob) {
+  const started = Date.now();
+  const abort = new AbortController();
+  let renewing = false;
+  const heartbeat = setInterval(async () => {
+    if (renewing || abort.signal.aborted) return;
+    renewing = true;
+    try {
+      if (!await renewJobLease(job)) abort.abort(new Error("Job lease lost"));
+    } catch (error) {
+      console.error(`[${workerId}] Could not renew lease for ${job.id}:`, error);
+      abort.abort(error);
+    } finally {
+      renewing = false;
+    }
+  }, LEASE_DURATION_MS / 3);
+
+  try {
+    notify(job);
+    await setWorkerBusy(true);
+    let outcome: Parameters<typeof finishJob>[3];
+    try {
+      abort.signal.throwIfAborted();
+      const resultUrl = await execute(job, abort.signal);
+      outcome = resultUrl === undefined ? {} : { resultUrl };
+    } catch (error) {
+      outcome = {
+        error: error instanceof Error ? error.message : String(error),
+        retryable: !(error instanceof PermanentJobError),
+      };
+    }
+
+    const finished = await finishJob(job, workerId, Date.now() - started, outcome);
+    if (finished) notify(finished);
+  } finally {
+    clearInterval(heartbeat);
+    await setWorkerBusy(false);
+  }
+}
+
+export default async function worker() {
+  while (true) {
+    try {
+      const recovered = await recoverExpiredJob(workerId);
+      if (recovered) notify(recovered);
+
+      const job = await claimJob(workerId);
+      if (job) await processJob(job);
+      else if (!recovered) await delay(1000);
+    } catch (error) {
+      console.error(`[${workerId}] Queue operation failed:`, error);
+      await delay(1000);
+    }
+  }
+}
+
+async function start() {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
+  while (true) {
+    try {
+      await registerWorker(workerId);
+      break;
+    } catch (error) {
+      console.error(`[${workerId}] Waiting for the worker database:`, error);
+      await delay(5000);
+    }
+  }
+  startHeartbeatLoop(workerId);
+  await worker();
+}
+
+start().catch((error) => {
+  console.error(`[${workerId}] Worker startup failed:`, error);
+  process.exit(1);
+});

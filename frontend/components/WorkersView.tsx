@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Cpu, Activity, Clock, Zap, Plus, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Cpu, Activity, Plus, RefreshCw, CheckCircle2 } from 'lucide-react';
 import { WorkerInfo } from '@/types';
 
 interface WorkersViewProps {
@@ -17,8 +17,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
   onAddWorker,
   isDemo,
 }) => {
-  const getHealthStatus = (heartbeatIso: string) => {
-    const diffSeconds = Math.round((Date.now() - new Date(heartbeatIso).getTime()) / 1000);
+  const getHealthStatus = (diffSeconds: number) => {
     if (diffSeconds <= 30) {
       return { label: 'HEALTHY', color: 'emerald', text: `${diffSeconds}s ago` };
     } else if (diffSeconds <= 60) {
@@ -28,8 +27,8 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
     }
   };
 
-  const busyWorkers = workers.filter((w) => w.status === 'BUSY').length;
-  const idleWorkers = workers.filter((w) => w.status === 'IDLE').length;
+  const busyWorkers = workers.filter((w) => w.status === 'BUSY' && (w.ageSeconds ?? 0) <= 30).length;
+  const idleWorkers = workers.filter((w) => w.status === 'IDLE' && (w.ageSeconds ?? 0) <= 30).length;
 
   return (
     <div className="space-y-6">
@@ -87,7 +86,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
           </div>
           <div className="text-2xl font-mono font-bold text-emerald-400">{idleWorkers}</div>
-          <div className="text-[11px] text-zinc-500 mt-1">Listening via Redis BRPOP</div>
+          <div className="text-[11px] text-zinc-500 mt-1">Ready to claim jobs</div>
         </div>
       </div>
 
@@ -98,7 +97,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
 
         {workers.length === 0 ? (
           <div className="p-8 text-center text-xs text-zinc-500">
-            No active worker instances connected. Run `node workers/src/index.ts` to spin up a worker.
+            No active worker instances connected. Start a worker with npm run dev -w workers.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -114,7 +113,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
                 {workers.map((worker) => {
-                  const health = getHealthStatus(worker.lastHeartbeat);
+                  const health = getHealthStatus(worker.ageSeconds ?? 0);
                   return (
                     <tr key={worker.id} className="hover:bg-zinc-800/40 transition">
                       <td className="px-4 py-3.5 font-mono text-zinc-200 font-medium">
@@ -137,7 +136,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                         </span>
                       </td>
                       <td className="px-4 py-3.5 font-mono text-zinc-300">
-                        {worker.activeJobs} <span className="text-zinc-500">/ 3 max</span>
+                        {worker.activeJobs} <span className="text-zinc-500">/ 1 max</span>
                       </td>
                       <td className="px-4 py-3.5 font-mono text-zinc-400 text-[11px]">
                         {new Date(worker.lastHeartbeat).toLocaleTimeString()}

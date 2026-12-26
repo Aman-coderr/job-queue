@@ -1,16 +1,26 @@
 import rateLimit from "express-rate-limit";
-import { RedisStore } from "rate-limit-redis";
-import Redis from "ioredis";
 
-const redisClient = new Redis(process.env.REDIS_URL as string);
+const common = {
+  windowMs: 60_000,
+  standardHeaders: "draft-7" as const,
+  legacyHeaders: false,
+};
 
 export const authRateLimiter = rateLimit({
-  windowMs: 60 * 1000,        // 1 minute window
-  max: 10,                     // allow 10 requests per window per IP
-  standardHeaders: true,      // return rate limit info in RateLimit-* headers
-  legacyHeaders: false,
+  ...common,
+  limit: 10,
   message: { message: "Too many attempts, please try again later" },
-  store: new RedisStore({
-    sendCommand: (...args: string[]) => redisClient.call(args[0]!, ...args.slice(1)) as any,
-  }),
 });
+
+function submissionLimiter(limit: number, resource: string) {
+  return rateLimit({
+    ...common,
+    limit,
+    keyGenerator: (req) => req.id!,
+    message: { message: `Too many ${resource}, please try again later` },
+  });
+}
+
+export const jobRateLimiter = submissionLimiter(30, "job submissions");
+export const uploadRateLimiter = submissionLimiter(10, "uploads");
+export const emailRateLimiter = submissionLimiter(5, "email submissions");

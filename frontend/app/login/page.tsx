@@ -116,7 +116,7 @@ export default function LoginPage() {
           </form>
 
           <div className="text-center text-xs text-zinc-400 border-t border-zinc-800/80 pt-4">
-            Don't have an account yet?{' '}
+            Don&apos;t have an account yet?{' '}
             <Link
               href="/signup"
               className="font-medium text-indigo-400 hover:text-indigo-300 underline"

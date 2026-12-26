@@ -44,6 +44,7 @@ export interface WorkerInfo {
   id: string;
   status: 'IDLE' | 'BUSY';
   lastHeartbeat: string;
+  ageSeconds?: number;
   activeJobs: number;
 }
 
@@ -58,4 +59,6 @@ export interface QueueMetrics {
   queueHigh: number;
   queueNormal: number;
   isPaused: boolean;
+  byType: Record<JobType, number>;
+  throughput: { start: string; completed: number; failed: number }[];
 }

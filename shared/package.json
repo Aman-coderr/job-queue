@@ -6,7 +6,8 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "test": "tsc",
-    "build": "tsc"
+    "build": "tsc",
+    "test:queue": "node dist/testQueue.js"
   },
   "keywords": [],
   "author": "",

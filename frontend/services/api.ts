@@ -1,4 +1,4 @@
-import { Job, JobStatus, JobType, WorkerInfo } from '@/types';
+import { Job, JobType } from '@/types';
 
 const STORAGE_KEYS = {
   API_URL: 'queuecraft_api_url',
@@ -152,7 +152,7 @@ export async function uploadJobFile(file: File): Promise<string> {
   }
 
   const data = await res.json();
-  return data.fileUrl;
+  return data.uploadId;
 }
 
 export async function fetchQueueStatus(): Promise<{ paused: boolean }> {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { Header } from '@/components/Header';
@@ -8,7 +8,7 @@ import { JobList } from '@/components/JobList';
 import { JobSubmitModal } from '@/components/JobSubmitModal';
 import { JobDetailsModal } from '@/components/JobDetailsModal';
 import { SettingsModal } from '@/components/SettingsModal';
-import { Job, JobStatus } from '@/types';
+import { Job } from '@/types';
 import {
   fetchJobs,
   fetchJobById,
@@ -16,7 +16,7 @@ import {
   fetchQueueStatus,
   setQueuePause as apiSetQueuePause,
 } from '@/lib/api';
-import { initializeSocket, closeSocket, SocketStatus } from '@/lib/socket';
+import { useDashboardRefresh } from '@/lib/useDashboardRefresh';
 import { AlertCircle, Pause, Loader2, Plus } from 'lucide-react';
 
 export default function JobsDashboardPage() {
@@ -25,8 +25,13 @@ export default function JobsDashboardPage() {
 
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
-  const [socketStatus, setSocketStatus] = useState<SocketStatus>('disconnected');
+  const [filters, setFilters] = useState({ status: 'ALL', type: 'ALL', search: '', page: 1 });
+  const [hasMore, setHasMore] = useState(false);
+  const [gatewayRevision, setGatewayRevision] = useState(0);
+  const [canSubmitEmail, setCanSubmitEmail] = useState(false);
+  const requestId = useRef(0);
   const [isQueuePaused, setIsQueuePaused] = useState(false);
+  const [canManageQueue, setCanManageQueue] = useState(false);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
   const [isSubmitOpen, setIsSubmitOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -40,39 +45,37 @@ export default function JobsDashboardPage() {
   }, [isLoading, token, router]);
 
   const loadData = useCallback(async (quiet = false) => {
+    const request = ++requestId.current;
     if (!quiet) setLoading(true);
     try {
-      const data = await fetchJobs();
-      const normalizedData = data.map((j) => ({
-        ...j,
-        status: (j.status ? j.status.replace(/\s+/g, '_').toUpperCase() : 'WAITING') as JobStatus,
-      }));
-      setJobs(normalizedData);
-
-      const queue = await fetchQueueStatus().catch(() => ({ paused: false }));
+      const [history, queue] = await Promise.all([fetchJobs(filters), fetchQueueStatus()]);
+      if (request !== requestId.current) return;
+      setJobs(history.jobs);
+      setHasMore(history.hasMore);
       setIsQueuePaused(queue.paused);
+      setCanManageQueue(queue.canManage);
+      setCanSubmitEmail(queue.canSubmitEmail);
       setBannerNotice(null);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Could not reach backend API';
-      setBannerNotice(`API warning: ${msg}`);
+      if (request !== requestId.current) return;
+      setBannerNotice(err instanceof Error ? err.message : 'Could not reach backend API');
     } finally {
-      if (!quiet) setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
-  }, []);
+  }, [filters]);
 
-  const handleWebSocketUpdate = useCallback((_payload: { jobId: string; status: JobStatus | string }) => {
-    loadData(true);
-  }, [loadData]);
-
-  useEffect(() => {
-    if (!token) return;
-    loadData();
-    initializeSocket(handleWebSocketUpdate, setSocketStatus);
-
-    return () => {
-      closeSocket();
-    };
-  }, [token, loadData, handleWebSocketUpdate]);
+  const refresh = async () => {
+    const selectedId = selectedJob?.id;
+    await loadData(true);
+    if (!selectedId) return;
+    try {
+      const job = await fetchJobById(selectedId);
+      setSelectedJob(previous => previous?.id === job.id ? job : previous);
+    } catch {
+      // Keep the last successfully loaded details until the next refresh.
+    }
+  };
+  const socketStatus = useDashboardRefresh(token, refresh, `${gatewayRevision}:${JSON.stringify(filters)}`);
 
   const handleToggleQueuePause = async () => {
     const nextState = !isQueuePaused;
@@ -88,9 +91,7 @@ export default function JobsDashboardPage() {
   const handleCancelJob = async (jobId: string) => {
     try {
       await apiCancelJob(jobId);
-      setJobs((prev) =>
-        prev.map((j) => (j.id === jobId ? { ...j, status: 'CANCELLED' } : j))
-      );
+      await refresh();
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Cancel failed');
     }
@@ -121,6 +122,7 @@ export default function JobsDashboardPage() {
       <Header
         socketStatus={socketStatus}
         isQueuePaused={isQueuePaused}
+        canManageQueue={canManageQueue}
         onToggleQueuePause={handleToggleQueuePause}
         onOpenSubmitModal={() => setIsSubmitOpen(true)}
         onOpenSettingsModal={() => setIsSettingsOpen(true)}
@@ -175,6 +177,9 @@ export default function JobsDashboardPage() {
         <JobList
           jobs={jobs}
           loading={loading}
+          filters={filters}
+          hasMore={hasMore}
+          onFiltersChange={setFilters}
           onRefresh={() => loadData(false)}
           onSelectJob={handleSelectJob}
           onCancelJob={handleCancelJob}
@@ -183,6 +188,7 @@ export default function JobsDashboardPage() {
 
       <JobSubmitModal
         isOpen={isSubmitOpen}
+        canSubmitEmail={canSubmitEmail}
         onClose={() => setIsSubmitOpen(false)}
         onJobCreated={() => loadData(true)}
       />
@@ -196,7 +202,7 @@ export default function JobsDashboardPage() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        onConfigChange={() => loadData(false)}
+        onConfigChange={() => setGatewayRevision(revision => revision + 1)}
       />
     </div>
   );

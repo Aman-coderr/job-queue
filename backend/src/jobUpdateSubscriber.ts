@@ -2,7 +2,9 @@ import Redis from "ioredis";
 import { getIO } from "./socket";
 
 export function startJobUpdateSubscriber() {
-  const subscriber = new Redis(process.env.REDIS_URL as string);
+  const url = process.env.REDIS_URL;
+  if (!url) return;
+  const subscriber = new Redis(url);
 
   subscriber.subscribe("job-updates", (err) => {
     if (err) {

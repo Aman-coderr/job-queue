@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import {
   Activity,
   Layers,
@@ -20,6 +20,7 @@ import { SocketStatus } from '@/lib/socket';
 interface HeaderProps {
   socketStatus: SocketStatus;
   isQueuePaused: boolean;
+  canManageQueue: boolean;
   onToggleQueuePause: () => void;
   onOpenSubmitModal: () => void;
   onOpenSettingsModal: () => void;
@@ -30,6 +31,7 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   socketStatus,
   isQueuePaused,
+  canManageQueue,
   onToggleQueuePause,
   onOpenSubmitModal,
   onOpenSettingsModal,
@@ -116,26 +118,28 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </span>
 
-            <button
-              onClick={onToggleQueuePause}
-              title={isQueuePaused ? 'Resume Redis consumer loop' : 'Pause Redis consumer loop'}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${isQueuePaused
-                ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/30'
-                : 'bg-zinc-900 text-zinc-300 ring-1 ring-zinc-800 hover:bg-zinc-800'
-                }`}
-            >
-              {isQueuePaused ? (
-                <>
-                  <Play className="h-3 w-3 fill-current text-amber-400" />
-                  <span>Resume</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="h-3 w-3 text-zinc-400" />
-                  <span>Pause</span>
-                </>
-              )}
-            </button>
+            {canManageQueue && (
+              <button
+                onClick={onToggleQueuePause}
+                title={isQueuePaused ? 'Resume job processing' : 'Pause job processing'}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${isQueuePaused
+                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/30'
+                  : 'bg-zinc-900 text-zinc-300 ring-1 ring-zinc-800 hover:bg-zinc-800'
+                  }`}
+              >
+                {isQueuePaused ? (
+                  <>
+                    <Play className="h-3 w-3 fill-current text-amber-400" />
+                    <span>Resume</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3 w-3 text-zinc-400" />
+                    <span>Pause</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           <button

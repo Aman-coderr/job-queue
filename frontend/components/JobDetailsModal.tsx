@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { X, Clock, AlertTriangle, CheckCircle, ExternalLink, Terminal, Shield, RefreshCw } from 'lucide-react';
+import { X, AlertTriangle, CheckCircle, ExternalLink, Terminal } from 'lucide-react';
 import { Job } from '@/types';
 
 interface JobDetailsModalProps {
@@ -107,6 +107,8 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({ job, onClose, 
                 </a>
               </div>
               <div className="overflow-hidden rounded border border-zinc-800 bg-black max-h-48 flex items-center justify-center">
+                {/* Results can come from a deployment-specific storage origin. */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={job.resultUrl}
                   alt="Processed Output"

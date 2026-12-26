@@ -1,30 +1,73 @@
+import { addAbortSignal, Readable } from "node:stream";
 import sharp from "sharp";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { s3Client } from "shared";
-import * as crypto from "crypto";
+import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, prisma, s3Client } from "shared";
+import { PermanentJobError } from "./permanentJobError";
 
-export async function imageResizeExecutor(fileUrl: string, width: number, height: number,): Promise<string> {
-  const response = await fetch(fileUrl);
-  if (!response.ok) {
-    throw new Error(`Failed to Fetch original image: ${response.statusText}`);
-  }
-  const originalBuffer = Buffer.from(await response.arrayBuffer());
-
-  const resizedBuffer = await sharp(originalBuffer)
-    .resize(width, height)
-    .toBuffer();
-
-  const resultKey = `resized-${crypto.randomUUID()}.jpg`;
-
-  await s3Client.send(
-    new PutObjectCommand({
-      Bucket: process.env.R2_BUCKET_NAME,
-      Key: resultKey,
-      Body: resizedBuffer,
-      ContentType: "image/jpeg",
-    })
+function isImagePayload(payload: unknown): payload is { uploadId: string; width: number; height: number } {
+  if (!payload || typeof payload !== "object") return false;
+  const { uploadId, width, height } = payload as Record<string, unknown>;
+  return typeof uploadId === "string" && [width, height].every(
+    (value) => typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_IMAGE_DIMENSION
   );
-  const resultUrl = `${process.env.R2_PUBLIC_URL}/${resultKey}`;
-  return resultUrl;
+}
 
+export async function imageResizeExecutor(
+  jobId: string,
+  userId: string,
+  payload: unknown,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!isImagePayload(payload)) {
+    throw new PermanentJobError("Image jobs require an uploaded image. Upload the file and submit a new job.");
+  }
+
+  const upload = await prisma.imageUpload.findUnique({
+    where: { id: payload.uploadId, userId },
+    select: { objectKey: true },
+  });
+  if (!upload) throw new PermanentJobError("Image upload not found");
+
+  const bucket = process.env.R2_BUCKET_NAME;
+  const publicUrl = process.env.R2_PUBLIC_URL;
+  if (!bucket || !publicUrl) throw new Error("Image storage is not configured");
+
+  const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const { Body, ContentLength } = await s3Client.send(
+    new GetObjectCommand({ Bucket: bucket, Key: upload.objectKey }),
+    { abortSignal: downloadSignal },
+  );
+  if (!(Body instanceof Readable)) throw new Error("Image storage returned no readable body");
+  if (ContentLength !== undefined && ContentLength > MAX_IMAGE_BYTES) {
+    Body.destroy();
+    throw new PermanentJobError("Image exceeds the 5 MB upload limit");
+  }
+
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of addAbortSignal(downloadSignal, Body)) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > MAX_IMAGE_BYTES) throw new PermanentJobError("Image exceeds the 5 MB upload limit");
+    chunks.push(buffer);
+  }
+
+  const image = sharp(Buffer.concat(chunks, bytes), { limitInputPixels: 24_000_000 }).timeout({ seconds: 15 });
+  let resized: Buffer;
+  try {
+    const { format } = await image.metadata();
+    if (format !== "png" && format !== "jpeg" && format !== "webp") {
+      throw new Error("Unsupported image format");
+    }
+    resized = await image.resize(payload.width, payload.height).jpeg().toBuffer();
+  } catch {
+    throw new PermanentJobError("Image could not be decoded or resized within the supported limits");
+  }
+
+  const resultKey = `resized-${jobId}.jpg`;
+  await s3Client.send(
+    new PutObjectCommand({ Bucket: bucket, Key: resultKey, Body: resized, ContentType: "image/jpeg" }),
+    { abortSignal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
+  );
+  return `${publicUrl.replace(/\/+$/, "")}/${resultKey}`;
 }

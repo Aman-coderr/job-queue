@@ -3,7 +3,7 @@ import { prisma } from "shared";
 export async function registerWorker(workerId: string) {
   await prisma.worker.upsert({
     where: { id: workerId },
-    update: { status: "IDLE", lastHeartbeat: new Date() },
+    update: { status: "IDLE", activeJobs: 0, lastHeartbeat: new Date() },
     create: { id: workerId, status: "IDLE", lastHeartbeat: new Date() },
   });
 }

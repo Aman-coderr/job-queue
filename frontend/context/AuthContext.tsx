@@ -1,6 +1,8 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useSyncExternalStore } from 'react';
+
+import { AUTH_CHANGED, getAuthToken, getUserEmail, setAuthToken } from '@/lib/api';
 
 interface AuthContextType {
   token: string | null;
@@ -10,10 +12,16 @@ interface AuthContextType {
   logout: () => void;
 }
 
-const STORAGE_KEYS = {
-  TOKEN: 'queuecraft_auth_token',
-  EMAIL: 'queuecraft_user_email',
-};
+function subscribe(onChange: () => void) {
+  window.addEventListener(AUTH_CHANGED, onChange);
+  window.addEventListener('storage', onChange);
+  return () => {
+    window.removeEventListener(AUTH_CHANGED, onChange);
+    window.removeEventListener('storage', onChange);
+  };
+}
+
+const serverSnapshot = () => undefined;
 
 const AuthContext = createContext<AuthContextType>({
   token: null,
@@ -24,41 +32,14 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [token, setToken] = useState<string | null>(null);
-  const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    try {
-      const savedToken = localStorage.getItem(STORAGE_KEYS.TOKEN);
-      const savedEmail = localStorage.getItem(STORAGE_KEYS.EMAIL);
-      if (savedToken) {
-        setToken(savedToken);
-        setUserEmail(savedEmail);
-      }
-    } catch {
-      // LocalStorage access handling
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  const login = (newToken: string, email: string) => {
-    setToken(newToken);
-    setUserEmail(email);
-    localStorage.setItem(STORAGE_KEYS.TOKEN, newToken);
-    localStorage.setItem(STORAGE_KEYS.EMAIL, email);
-  };
-
-  const logout = () => {
-    setToken(null);
-    setUserEmail(null);
-    localStorage.removeItem(STORAGE_KEYS.TOKEN);
-    localStorage.removeItem(STORAGE_KEYS.EMAIL);
-  };
+  const token = useSyncExternalStore(subscribe, getAuthToken, serverSnapshot);
+  const userEmail = useSyncExternalStore(subscribe, getUserEmail, serverSnapshot);
+  const isLoading = token === undefined;
+  const login = (newToken: string, email: string) => setAuthToken(newToken, email);
+  const logout = () => setAuthToken(null);
 
   return (
-    <AuthContext.Provider value={{ token, userEmail, isLoading, login, logout }}>
+    <AuthContext.Provider value={{ token: token ?? null, userEmail: userEmail ?? null, isLoading, login, logout }}>
       {children}
     </AuthContext.Provider>
   );

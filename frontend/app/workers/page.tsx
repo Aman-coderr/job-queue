@@ -7,15 +7,16 @@ import { Header } from '@/components/Header';
 import { WorkersView } from '@/components/WorkersView';
 import { WorkerInfo } from '@/types';
 import { fetchWorkers, fetchQueueStatus, setQueuePause as apiSetQueuePause } from '@/lib/api';
-import { initializeSocket, closeSocket, SocketStatus } from '@/lib/socket';
+import { useDashboardRefresh } from '@/lib/useDashboardRefresh';
 import { Loader2 } from 'lucide-react';
 
 export default function WorkersPage() {
   const router = useRouter();
   const { token, userEmail, isLoading, logout } = useAuth();
-  const [workers, setWorkers] = useState<WorkerInfo[]>([]);
-  const [socketStatus, setSocketStatus] = useState<SocketStatus>('disconnected');
+  const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [isQueuePaused, setIsQueuePaused] = useState(false);
+  const [canManageQueue, setCanManageQueue] = useState(false);
 
   useEffect(() => {
     if (!isLoading && !token) router.push('/login');
@@ -23,21 +24,17 @@ export default function WorkersPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const data = await fetchWorkers();
+      const [data, queue] = await Promise.all([fetchWorkers(), fetchQueueStatus()]);
       setWorkers(data);
-      const queue = await fetchQueueStatus().catch(() => ({ paused: false }));
       setIsQueuePaused(queue.paused);
-    } catch {
-      // Ignored
+      setCanManageQueue(queue.canManage);
+      setError(null);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Unable to load data');
     }
   }, []);
 
-  useEffect(() => {
-    if (!token) return;
-    loadData();
-    initializeSocket(() => loadData(), setSocketStatus);
-    return () => closeSocket();
-  }, [token, loadData]);
+  const socketStatus = useDashboardRefresh(token, loadData);
 
   if (isLoading || !token) {
     return (
@@ -55,13 +52,18 @@ export default function WorkersPage() {
       <Header
         socketStatus={socketStatus}
         isQueuePaused={isQueuePaused}
+        canManageQueue={canManageQueue}
         onToggleQueuePause={async () => {
           const next = !isQueuePaused;
-          setIsQueuePaused(next);
-          await apiSetQueuePause(next);
+          try {
+            await apiSetQueuePause(next);
+            await loadData();
+          } catch (error) {
+            setError(error instanceof Error ? error.message : 'Unable to update queue state');
+          }
         }}
         onOpenSubmitModal={() => router.push('/')}
-        onOpenSettingsModal={() => {}}
+        onOpenSettingsModal={() => router.push('/')}
         userEmail={userEmail}
         onLogout={logout}
       />
@@ -76,7 +78,8 @@ export default function WorkersPage() {
           </p>
         </div>
 
-        <WorkersView workers={workers} onRefresh={loadData} isDemo={false} />
+        {error && <p role="alert" className="text-sm text-rose-400">{error}</p>}
+        {workers && <WorkersView workers={workers} onRefresh={loadData} isDemo={false} />}
       </main>
     </div>
   );

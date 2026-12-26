@@ -23,13 +23,12 @@ export function initializeSocket(
   const apiUrl = getApiUrl();
   const token = getAuthToken();
 
-  socket = io(apiUrl, {
+  socket = io(apiUrl || undefined, {
     transports: ['websocket', 'polling'],
     auth: {
       token: token || undefined,
     },
     reconnection: true,
-    reconnectionAttempts: 15,
     reconnectionDelay: 1000,
     timeout: 10000,
   });

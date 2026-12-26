@@ -1,19 +1,20 @@
 import * as z from "zod";
+import { MAX_DUMMY_DURATION_SECONDS, MAX_IMAGE_DIMENSION } from "shared";
 
 const emailPayloadSchema = z.object({
   to: z.string().email(),
-  subject: z.string().min(1),
-  body: z.string().min(1),
+  subject: z.string().min(1).max(255),
+  body: z.string().min(1).max(20_000),
 });
 
 const imageResizePayloadSchema = z.object({
-  fileUrl: z.string(),
-  width: z.number().positive(),
-  height: z.number().positive(),
+  uploadId: z.string().uuid(),
+  width: z.number().int().positive().max(MAX_IMAGE_DIMENSION),
+  height: z.number().int().positive().max(MAX_IMAGE_DIMENSION),
 });
 
 const dummyPayloadSchema = z.object({
-  duration: z.number().positive(),
+  duration: z.number().positive().max(MAX_DUMMY_DURATION_SECONDS),
   failRate: z.number().min(0).max(1),
 });
 

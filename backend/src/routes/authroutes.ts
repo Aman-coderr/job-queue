@@ -2,7 +2,7 @@ import express from 'express';
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt"
 import { SignupSchema, SigninSchema } from '../validators/zodValidator';
-import { prisma } from 'shared';
+import { prisma, Prisma } from 'shared';
 import dotenv from "dotenv"
 import { authRateLimiter } from '../middleware/rateLimitMiddleware';
 
@@ -39,6 +39,9 @@ router.post("/signup", authRateLimiter, async (req, res) => {
     });
   }
   catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      return res.status(409).json({ message: "An account already exists for this email" });
+    }
     console.log("Signup error:", e);
     res.status(500).json({
       message: "Something Went Wrong"
@@ -70,8 +73,8 @@ router.post("/signin", authRateLimiter, async (req, res) => {
       },
     });
     if (!user) {
-      res.status(404).json({
-        message: "User Not Found"
+      res.status(401).json({
+        message: "Invalid email or password"
       });
       return;
     }
@@ -85,7 +88,7 @@ router.post("/signin", authRateLimiter, async (req, res) => {
     }
     else {
       res.status(401).json({
-        message: "Incorrect Password"
+        message: "Invalid email or password"
       });
     }
   }

@@ -1,31 +1,33 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { X, Mail, Image as ImageIcon, Sliders, Zap, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { JobType, Priority } from '@/types';
 import { createJob, uploadJobFile } from '@/lib/api';
 
 interface JobSubmitModalProps {
   isOpen: boolean;
+  canSubmitEmail: boolean;
   onClose: () => void;
   onJobCreated: () => void;
 }
 
 export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
   isOpen,
+  canSubmitEmail,
   onClose,
   onJobCreated,
 }) => {
-  const [jobType, setJobType] = useState<JobType>('EMAIL');
+  const [jobType, setJobType] = useState<JobType>('DUMMY');
   const [priority, setPriority] = useState<Priority>('NORMAL');
-  const [idempotencyKey, setIdempotencyKey] = useState<string>('');
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
 
   const [emailTo, setEmailTo] = useState('user@example.com');
   const [emailSubject, setEmailSubject] = useState('System Notification');
   const [emailBody, setEmailBody] = useState('Your scheduled processing is complete.');
 
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imageFallbackUrl, setImageFallbackUrl] = useState('');
+  const uploadedImage = useRef<{ file: File; uploadId: string } | null>(null);
   const [resizeWidth, setResizeWidth] = useState(400);
   const [resizeHeight, setResizeHeight] = useState(400);
 
@@ -36,13 +38,6 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
   const [uploadingStep, setUploadingStep] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Generate idempotency key ONCE when form is first shown (Step 4)
-  useEffect(() => {
-    if (isOpen && !idempotencyKey) {
-      setIdempotencyKey(`idem-${Math.random().toString(36).substring(2, 10)}-${Date.now().toString(36)}`);
-    }
-  }, [isOpen, idempotencyKey]);
-
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -51,6 +46,7 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
     setStatusMessage(null);
 
     try {
+      if (jobType === 'EMAIL' && !canSubmitEmail) throw new Error('Email jobs require account access');
       let payload: Record<string, unknown> = {};
 
       if (jobType === 'EMAIL') {
@@ -59,16 +55,14 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
         }
         payload = { to: emailTo.trim(), subject: emailSubject.trim(), body: emailBody.trim() };
       } else if (jobType === 'IMAGE_RESIZE') {
-        let finalFileUrl = imageFallbackUrl.trim();
-        // Sequential 2-step flow: upload file first, then create job (Step 4)
-        if (imageFile) {
+        if (!imageFile) throw new Error('Please select an image file to upload');
+        if (uploadedImage.current?.file !== imageFile) {
           setUploadingStep(true);
-          finalFileUrl = await uploadJobFile(imageFile);
+          const uploadId = await uploadJobFile(imageFile);
+          uploadedImage.current = { file: imageFile, uploadId };
           setUploadingStep(false);
-        } else if (!finalFileUrl) {
-          throw new Error('Please select an image file to upload or enter a direct image URL');
         }
-        payload = { fileUrl: finalFileUrl, width: Number(resizeWidth), height: Number(resizeHeight) };
+        payload = { uploadId: uploadedImage.current.uploadId, width: resizeWidth, height: resizeHeight };
       } else if (jobType === 'DUMMY') {
         payload = { duration: Number(dummyDuration), failRate: Number(dummyFailRate) };
       }
@@ -83,7 +77,7 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
       });
 
       // Step 4 requirement: only generate a NEW idempotency key AFTER a successful submission
-      setIdempotencyKey(`idem-${Math.random().toString(36).substring(2, 10)}-${Date.now().toString(36)}`);
+      setIdempotencyKey(crypto.randomUUID());
 
       // Immediately refresh job list (Step 7)
       onJobCreated();
@@ -166,6 +160,8 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
+                disabled={!canSubmitEmail}
+                title={canSubmitEmail ? undefined : 'Email jobs require account access'}
                 onClick={() => setJobType('EMAIL')}
                 className={`flex items-center justify-center gap-2 rounded-lg border py-2.5 px-3 text-xs font-medium transition ${
                   jobType === 'EMAIL'
@@ -283,24 +279,15 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
             <div className="space-y-3 rounded-lg border border-zinc-800/80 bg-zinc-950/40 p-3.5">
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1">
-                  Upload Image File (Step 1: Storage Upload)
+                  Upload Image File
                 </label>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   onChange={(e) => {
-                    if (e.target.files && e.target.files[0]) {
-                      setImageFile(e.target.files[0]);
-                    }
+                    setImageFile(e.target.files?.[0] ?? null);
                   }}
                   className="w-full text-xs text-zinc-400 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-800 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-zinc-200 hover:file:bg-zinc-700"
-                />
-                <input
-                  type="url"
-                  value={imageFallbackUrl}
-                  onChange={(e) => setImageFallbackUrl(e.target.value)}
-                  placeholder="Or provide direct image URL..."
-                  className="mt-2 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
