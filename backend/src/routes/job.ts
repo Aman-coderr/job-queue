@@ -4,14 +4,14 @@ import { z } from "zod";
 import { createJob, cancelJob, ImageUploadNotFoundError, PendingJobLimitError } from "../services/jobService";
 import { getJobById, listJobs, getJobMetrics } from "../services/jobService";
 import { jobSchema, idempotencyKeySchema } from "../validators/jobValidator";
-import { emailRateLimiter, jobRateLimiter, uploadRateLimiter } from "../middleware/rateLimitMiddleware";
+import { jobRateLimiter, uploadRateLimiter } from "../middleware/rateLimitMiddleware";
+import { EmailJobPolicyError } from "../services/emailJobPolicy";
 import { authMiddleware } from "../middleware/authMiddleware";
 import { upload } from "../config/upload";
 import { isQueuePaused, prisma, setQueuePaused } from "shared";
 const router = express.Router();
 const parseUserIds = (value?: string) => new Set((value ?? "").split(",").map((id) => id.trim()).filter(Boolean));
 const queueAdminIds = parseUserIds(process.env.QUEUE_ADMIN_USER_IDS);
-const emailUserIds = parseUserIds(process.env.EMAIL_JOB_USER_IDS);
 const listQuery = z.object({
   status: z.enum(["WAITING", "PROCESSING", "COMPLETED", "FAILED", "RETRYING", "DEAD_LETTER", "CANCELLED"]).optional(),
   type: z.enum(["EMAIL", "IMAGE_RESIZE", "DUMMY"]).optional(),
@@ -20,14 +20,6 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
-function requireEmailAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
-  if (req.body?.type !== "EMAIL") return next();
-  if (!emailUserIds.has(req.id!)) {
-    return res.status(403).json({ message: "This account is not enabled to submit email jobs" });
-  }
-  return emailRateLimiter(req, res, next);
-}
-
 function requireQueueAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (!req.id || !queueAdminIds.has(req.id)) {
     return res.status(403).json({ message: "Queue administrator access required" });
@@ -35,7 +27,7 @@ function requireQueueAdmin(req: express.Request, res: express.Response, next: ex
   next();
 }
 
-router.post("/create", authMiddleware, jobRateLimiter, requireEmailAccess, async (req, res) => {
+router.post("/create", authMiddleware, jobRateLimiter, async (req, res) => {
   const parsedData = jobSchema.safeParse(req.body);
   if (!parsedData.success) {
     const errors = parsedData.error.issues.map((issue) => issue.message);
@@ -51,12 +43,15 @@ router.post("/create", authMiddleware, jobRateLimiter, requireEmailAccess, async
     idempotencyKey = parsedKey.data;
   }
   try {
-    const { jobId, duplicate } = await createJob(req.id!, parsedData.data, idempotencyKey);
+    const { jobId, duplicate } = await createJob(req.id!, parsedData.data, idempotencyKey, req.ip);
     res.status(duplicate ? 200 : 201).json({
       message: "Job Created", jobId, duplicate
     });
   }
   catch (e) {
+    if (e instanceof EmailJobPolicyError) {
+      return res.status(e.status).json({ message: e.message });
+    }
     if (e instanceof ImageUploadNotFoundError) {
       return res.status(404).json({ message: e.message });
     }
@@ -133,6 +128,12 @@ router.post("/upload", authMiddleware, uploadRateLimiter, (req, res, next) => {
       if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
         return res.status(413).json({ message: "File too large (max 5MB)" });
       }
+      if (err.name === "TimeoutError" || err.$metadata) {
+        console.error("Image storage upload failed:", err.name, err.$metadata?.httpStatusCode);
+        return res.status(err.name === "TimeoutError" ? 504 : 502).json({
+          message: err.name === "TimeoutError" ? "Image storage timed out" : "Image storage rejected the upload",
+        });
+      }
       return res.status(400).json({ message: err.message });
     }
     next();
@@ -184,7 +185,7 @@ router.post("/queue/resume", authMiddleware, requireQueueAdmin, async (_req, res
 
 router.get("/queue/status", authMiddleware, async (req, res) => {
   const paused = await isQueuePaused();
-  res.json({ paused, canManage: queueAdminIds.has(req.id!), canSubmitEmail: emailUserIds.has(req.id!) });
+  res.json({ paused, canManage: queueAdminIds.has(req.id!) });
 });
 
 export default router;

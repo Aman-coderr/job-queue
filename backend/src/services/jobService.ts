@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { prisma, publishJobUpdate } from "shared";
 import type { Prisma } from "shared";
+import { renderDemoEmail, reserveEmailJobQuota } from "./emailJobPolicy";
 
 type JobRequest =
-  | { type: "EMAIL"; payload: { to: string; subject: string; body: string } }
+  | { type: "EMAIL"; payload: { to: string; body: string; recipientConsent: true } }
   | { type: "IMAGE_RESIZE"; payload: { uploadId: string; width: number; height: number } }
   | { type: "DUMMY"; payload: { duration: number; failRate: number } };
 
@@ -15,6 +17,7 @@ export async function createJob(
   userId: string,
   { type, payload, priority }: JobRequest & { priority: "HIGH" | "NORMAL" },
   idempotencyKey?: string,
+  clientIp?: string,
 ): Promise<{ jobId: string; duplicate: boolean }> {
   if (type === "IMAGE_RESIZE") {
     const upload = await prisma.imageUpload.findUnique({
@@ -43,12 +46,18 @@ export async function createJob(
       throw new PendingJobLimitError(`An account can have up to ${MAX_PENDING_JOBS} pending jobs`);
     }
 
+    const emailJobId = type === "EMAIL" ? randomUUID() : undefined;
+    if (type === "EMAIL" && emailJobId) {
+      await reserveEmailJobQuota(tx, emailJobId, userId, clientIp, payload.to);
+    }
+
     const job = await tx.job.create({
       data: {
+        ...(emailJobId && { id: emailJobId }),
         userId,
         type,
         priority: priority === "HIGH" ? 1 : 0,
-        payload,
+        payload: type === "EMAIL" ? renderDemoEmail(payload) : payload,
         ...(idempotencyKey && { idempotencyKey }),
         logs: { create: { event: "WAITING" } },
       },

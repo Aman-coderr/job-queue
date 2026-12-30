@@ -9,6 +9,7 @@
   "scripts": {
     "predev": "npx prisma generate --schema shared/prisma/schema.prisma && npm run build -w shared",
     "dev": "node --env-file-if-exists=.env node_modules/concurrently/dist/bin/index.js -k -n backend,workers,frontend -c blue,green,magenta \"npm run dev -w backend\" \"npm run dev -w workers\" \"npm run dev -w frontend -- -p 3001\"",
+    "start:production": "node scripts/start-production.cjs",
     "test": "npm run predev && npm run build -w backend && npm run build -w workers && npm run typecheck -w frontend && npm run lint -w frontend && npm run test -w backend",
     "db:migrate": "prisma migrate deploy --schema shared/prisma/schema.prisma",
     "test:queue": "npm run predev && npm run test:queue -w shared"

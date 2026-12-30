@@ -2,9 +2,9 @@ import * as z from "zod";
 import { MAX_DUMMY_DURATION_SECONDS, MAX_IMAGE_DIMENSION } from "shared";
 
 const emailPayloadSchema = z.object({
-  to: z.string().email(),
-  subject: z.string().min(1).max(255),
-  body: z.string().min(1).max(20_000),
+  to: z.string().trim().email({ message: "Enter one valid email recipient" }),
+  body: z.string().trim().min(1, "Enter a message").max(500, "Message must be at most 500 characters"),
+  recipientConsent: z.literal(true, { error: "Confirm that the recipient agreed to receive this test email" }),
 });
 
 const imageResizePayloadSchema = z.object({

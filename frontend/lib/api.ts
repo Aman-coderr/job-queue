@@ -205,7 +205,7 @@ export async function cancelJob(id: string): Promise<{ message: string; jobId: s
 }
 
 // Queue Controls
-export async function fetchQueueStatus(): Promise<{ paused: boolean; canManage: boolean; canSubmitEmail: boolean }> {
+export async function fetchQueueStatus(): Promise<{ paused: boolean; canManage: boolean }> {
   const res = await authenticatedFetch(`/jobs/queue/status`, {
     method: 'GET',
     headers: getHeaders(),

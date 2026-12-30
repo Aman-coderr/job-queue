@@ -28,4 +28,5 @@ export function startJobUpdateSubscriber() {
   subscriber.on("error", (err) => {
     console.error("Job update subscriber error:", err);
   });
+  return subscriber;
 }

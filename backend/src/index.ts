@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
-import { isQueuePaused } from "shared";
+import { isQueuePaused, prisma, redisClient } from "shared";
 import authRoutes from "./routes/authroutes";
 import jobRoutes from "./routes/job";
 import { initSocketServer } from "./socket";
@@ -17,7 +17,7 @@ if (proxy) app.set("trust proxy", proxy);
 app.use(express.json());
 app.use(cors({ exposedHeaders: ["X-Has-More"] }));
 
-app.get("/healthz", (_req, res) => res.json({ status: "ok" }));
+app.get(["/health", "/healthz"], (_req, res) => res.json({ status: "ok" }));
 app.get("/readyz", async (_req, res) => {
   try {
     await isQueuePaused();
@@ -30,8 +30,25 @@ app.get("/readyz", async (_req, res) => {
 app.use("/auth", authRoutes);
 app.use("/jobs", jobRoutes);
 
-initSocketServer(httpServer);
-startJobUpdateSubscriber();
+const io = initSocketServer(httpServer);
+const subscriber = startJobUpdateSubscriber();
 
-const port = process.env.PORT || 3000;
-httpServer.listen(port, () => console.log(`Server is running on ${port}`));
+const port = Number(process.env.PORT || 3000);
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    await io.close();
+    subscriber?.disconnect();
+    redisClient?.disconnect();
+    await prisma.$disconnect();
+  } catch (error) {
+    console.error("API shutdown failed:", error);
+    process.exit(1);
+  }
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+httpServer.listen(port, "0.0.0.0", () => console.log(`Server is running on ${port}`));

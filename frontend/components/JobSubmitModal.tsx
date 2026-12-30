@@ -7,14 +7,12 @@ import { createJob, uploadJobFile } from '@/lib/api';
 
 interface JobSubmitModalProps {
   isOpen: boolean;
-  canSubmitEmail: boolean;
   onClose: () => void;
   onJobCreated: () => void;
 }
 
 export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
   isOpen,
-  canSubmitEmail,
   onClose,
   onJobCreated,
 }) => {
@@ -22,9 +20,9 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
   const [priority, setPriority] = useState<Priority>('NORMAL');
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
 
-  const [emailTo, setEmailTo] = useState('user@example.com');
-  const [emailSubject, setEmailSubject] = useState('System Notification');
-  const [emailBody, setEmailBody] = useState('Your scheduled processing is complete.');
+  const [emailTo, setEmailTo] = useState('');
+  const [emailBody, setEmailBody] = useState('');
+  const [recipientConsent, setRecipientConsent] = useState(false);
 
   const [imageFile, setImageFile] = useState<File | null>(null);
   const uploadedImage = useRef<{ file: File; uploadId: string } | null>(null);
@@ -46,14 +44,11 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
     setStatusMessage(null);
 
     try {
-      if (jobType === 'EMAIL' && !canSubmitEmail) throw new Error('Email jobs require account access');
       let payload: Record<string, unknown> = {};
 
       if (jobType === 'EMAIL') {
-        if (!emailTo.trim() || !emailSubject.trim()) {
-          throw new Error('Email recipient and subject are required');
-        }
-        payload = { to: emailTo.trim(), subject: emailSubject.trim(), body: emailBody.trim() };
+        if (!recipientConsent) throw new Error('Confirm that the recipient agreed to receive this test email');
+        payload = { to: emailTo.trim(), body: emailBody.trim(), recipientConsent };
       } else if (jobType === 'IMAGE_RESIZE') {
         if (!imageFile) throw new Error('Please select an image file to upload');
         if (uploadedImage.current?.file !== imageFile) {
@@ -78,6 +73,7 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
 
       // Step 4 requirement: only generate a NEW idempotency key AFTER a successful submission
       setIdempotencyKey(crypto.randomUUID());
+      if (jobType === 'EMAIL') setRecipientConsent(false);
 
       // Immediately refresh job list (Step 7)
       onJobCreated();
@@ -160,9 +156,8 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
-                disabled={!canSubmitEmail}
-                title={canSubmitEmail ? undefined : 'Email jobs require account access'}
                 onClick={() => setJobType('EMAIL')}
+                aria-pressed={jobType === 'EMAIL'}
                 className={`flex items-center justify-center gap-2 rounded-lg border py-2.5 px-3 text-xs font-medium transition ${
                   jobType === 'EMAIL'
                     ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300'
@@ -240,38 +235,46 @@ export const JobSubmitModal: React.FC<JobSubmitModalProps> = ({
 
           {jobType === 'EMAIL' && (
             <div className="space-y-3 rounded-lg border border-zinc-800/80 bg-zinc-950/40 p-3.5">
+              <p className="text-xs text-zinc-400">
+                2 email jobs per account, 2 per recipient, 10 per network, and 50 across the demo each day. Limits reset at midnight UTC.
+              </p>
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1">Recipient (to)</label>
                 <input
                   type="email"
                   value={emailTo}
-                  onChange={(e) => setEmailTo(e.target.value)}
+                  onChange={(e) => {
+                    setEmailTo(e.target.value);
+                    setRecipientConsent(false);
+                  }}
                   required
                   placeholder="recipient@example.com"
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1">Subject</label>
-                <input
-                  type="text"
-                  value={emailSubject}
-                  onChange={(e) => setEmailSubject(e.target.value)}
-                  required
-                  placeholder="Task Notification"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
+              <p className="text-xs text-zinc-400">Subject <span className="text-zinc-200">[Job Queue Demo] Test email</span></p>
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1">Message Body</label>
                 <textarea
                   rows={2}
                   value={emailBody}
                   onChange={(e) => setEmailBody(e.target.value)}
-                  placeholder="Message payload content..."
+                  required
+                  maxLength={500}
+                  placeholder="Test message (up to 500 characters)"
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={recipientConsent}
+                  onChange={(e) => setRecipientConsent(e.target.checked)}
+                  required
+                  className="accent-indigo-600"
+                />
+                The recipient agreed to receive this test email.
+              </label>
             </div>
           )}
 

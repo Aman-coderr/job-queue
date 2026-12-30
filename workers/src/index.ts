@@ -2,7 +2,7 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  claimJob, finishJob, LEASE_DURATION_MS, prisma, publishJobUpdate, recoverExpiredJob, renewJobLease,
+  claimJob, finishJob, LEASE_DURATION_MS, prisma, publishJobUpdate, recoverExpiredJob, redisClient, renewJobLease,
 } from "shared";
 import { emailSender } from "./executors/emailExecutor";
 import { dummyExecutor } from "./executors/dummyExecutor";
@@ -12,6 +12,12 @@ import { registerWorker, startHeartbeatLoop } from "./heartbeat";
 
 const workerId = process.env.WORKER_ID || `worker-${randomUUID()}`;
 type ClaimedJob = NonNullable<Awaited<ReturnType<typeof claimJob>>>;
+let stopping = false;
+function stopClaiming() {
+  stopping = true;
+}
+process.on("SIGTERM", stopClaiming);
+process.on("SIGINT", stopClaiming);
 
 function notify(job: { id: string; userId: string; status: string }) {
   void publishJobUpdate(job.id, job.userId, job.status).catch((error) => {
@@ -81,10 +87,11 @@ async function processJob(job: ClaimedJob) {
 }
 
 export default async function worker() {
-  while (true) {
+  while (!stopping) {
     try {
       const recovered = await recoverExpiredJob(workerId);
       if (recovered) notify(recovered);
+      if (stopping) break;
 
       const job = await claimJob(workerId);
       if (job) await processJob(job);
@@ -98,7 +105,7 @@ export default async function worker() {
 
 async function start() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
-  while (true) {
+  while (!stopping) {
     try {
       await registerWorker(workerId);
       break;
@@ -107,11 +114,19 @@ async function start() {
       await delay(5000);
     }
   }
-  startHeartbeatLoop(workerId);
-  await worker();
+  if (stopping) return;
+  const heartbeat = startHeartbeatLoop(workerId);
+  try {
+    await worker();
+  } finally {
+    clearInterval(heartbeat);
+  }
 }
 
-start().catch((error) => {
+start().finally(async () => {
+  redisClient?.disconnect();
+  await prisma.$disconnect();
+}).catch((error) => {
   console.error(`[${workerId}] Worker startup failed:`, error);
   process.exit(1);
 });

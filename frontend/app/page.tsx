@@ -28,7 +28,6 @@ export default function JobsDashboardPage() {
   const [filters, setFilters] = useState({ status: 'ALL', type: 'ALL', search: '', page: 1 });
   const [hasMore, setHasMore] = useState(false);
   const [gatewayRevision, setGatewayRevision] = useState(0);
-  const [canSubmitEmail, setCanSubmitEmail] = useState(false);
   const requestId = useRef(0);
   const [isQueuePaused, setIsQueuePaused] = useState(false);
   const [canManageQueue, setCanManageQueue] = useState(false);
@@ -54,7 +53,6 @@ export default function JobsDashboardPage() {
       setHasMore(history.hasMore);
       setIsQueuePaused(queue.paused);
       setCanManageQueue(queue.canManage);
-      setCanSubmitEmail(queue.canSubmitEmail);
       setBannerNotice(null);
     } catch (err: unknown) {
       if (request !== requestId.current) return;
@@ -188,7 +186,6 @@ export default function JobsDashboardPage() {
 
       <JobSubmitModal
         isOpen={isSubmitOpen}
-        canSubmitEmail={canSubmitEmail}
         onClose={() => setIsSubmitOpen(false)}
         onJobCreated={() => loadData(true)}
       />

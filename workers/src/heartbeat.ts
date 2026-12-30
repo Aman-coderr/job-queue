@@ -16,5 +16,5 @@ export async function sendHeartbeat(workerId: string) {
 }
 
 export function startHeartbeatLoop(workerId: string, intervalMs: number = 5000) {
-  setInterval(() => sendHeartbeat(workerId), intervalMs);
+  return setInterval(() => sendHeartbeat(workerId), intervalMs);
 }

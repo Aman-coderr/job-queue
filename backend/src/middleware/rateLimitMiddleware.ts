@@ -23,4 +23,3 @@ function submissionLimiter(limit: number, resource: string) {
 
 export const jobRateLimiter = submissionLimiter(30, "job submissions");
 export const uploadRateLimiter = submissionLimiter(10, "uploads");
-export const emailRateLimiter = submissionLimiter(5, "email submissions");
