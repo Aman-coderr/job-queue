@@ -62,7 +62,26 @@ Run `npm run db:migrate` against the production database before starting the new
 
 ### Cloudflare Workers frontend
 
-Connect the repository to a Workers project named `job-queue-frontend`, matching `wrangler.jsonc`. Use the repository root, set the build command to `npm run build:cloudflare -w frontend`, and set the deploy command to `npx wrangler deploy`. Set `NODE_VERSION` to `24` and `NEXT_PUBLIC_API_URL` to the public HTTPS Render API origin in the Workers build environment. Set this before building because Next.js embeds it in the dashboard assets.
+In Cloudflare Workers & Pages, connect this repository to a Worker with the following build settings.
+
+| Setting | Value |
+| --- | --- |
+| Worker name | `job-queue-frontend` |
+| Root directory | Repository root (`/`) |
+| Build command | `npm run build:cloudflare -w frontend` |
+| Deploy command | `npx wrangler deploy` |
+| Build variable `NODE_VERSION` | `24` |
+| Build variable `NEXT_PUBLIC_API_URL` | Your deployed API's public HTTPS origin, e.g. `https://your-api.onrender.com` |
+
+Set `NEXT_PUBLIC_API_URL` under **Settings → Build → Build variables and secrets**. Next.js embeds the origin in the frontend during the build. Rebuild and deploy the frontend when the API origin changes.
+
+You can also deploy from the repository root with Node.js 24 and an authorized Cloudflare account:
+
+```sh
+npm ci
+npx wrangler login
+NEXT_PUBLIC_API_URL=https://your-api.onrender.com npm run deploy:frontend
+```
 
 The build generates `frontend/out`, which Cloudflare serves as static assets. The browser contacts Render directly for API requests and Socket.IO. To test the deployment, open the Cloudflare URL, sign in, and submit a dummy job. A completed job confirms that the browser, API, database, and queue runner can communicate.
 

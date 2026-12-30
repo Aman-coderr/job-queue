@@ -29,6 +29,7 @@ Thumbs.db
 # Cache
 .turbo/
 .cache/
+.wrangler/
 
 
 # AI/editor generated files
